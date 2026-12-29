@@ -1,62 +1,65 @@
 # fastText on AG News: Re-implementation, Ablation and Typo Robustness
 
-I re-implemented fastText from the paper [*Bag of Tricks for Efficient Text Classification*](https://arxiv.org/abs/1607.01759) (Joulin et al., 2016), took it apart to see which pieces matter, and then tried to break it with messy text.
+A PyTorch re-implementation of fastText from [*Bag of Tricks for Efficient Text Classification*](https://arxiv.org/abs/1607.01759) (Joulin et al., 2016), followed by an ablation study and an extension on robustness to typographical errors.
 
 ## Model
 
-fastText is surprisingly simple. Every word and word pair (bigram) gets a small vector, the vectors of a piece of text are averaged, and a single linear layer picks the class. There is no hidden activation and no attention.
+fastText represents each word and word bigram as a vector, averages the vectors of a text and passes the result to a single linear layer with a softmax output. Bigrams are mapped to a fixed number of buckets by hashing.
 
-I wrote it in PyTorch and trained it on AG News, a four-class news topic dataset, with 108,000 training, 12,000 validation and 7,600 test examples. I used 10-dimensional vectors, 5 epochs, SGD with a linearly decaying learning rate, and 1M hash buckets for bigrams (the paper uses 10M).
+## Experimental setup
+
+| Item | Setting |
+|---|---|
+| Dataset | AG News (4 classes) |
+| Split | 108,000 train, 12,000 validation, 7,600 test |
+| Vocabulary | 62,644 tokens |
+| Vector size | 10 |
+| Bigram buckets | 1M (the paper uses 10M) |
+| Optimiser | SGD with linearly decaying learning rate |
+| Epochs | 5 |
+| Batch size | 64 for the ablation and robustness studies |
+| Hardware | Colab GPU |
+
+Learning rates were selected on validation data.
 
 ## Reproduction
 
-| Model | My accuracy | Paper |
+| Model | This implementation | Paper |
 |---|---|---|
 | Without bigrams | 91.17 | 91.5 |
 | With bigrams | 92.11 | 92.5 |
 
-Yes, to within about 0.4 points. My first attempt with a batch size of 256 fell further short, and moving to smaller batches closed most of the gap.
+Both results are within about 0.4 points of the paper. They were obtained with a batch size of 32.
 
 ## Ablation study
 
-I changed one thing at a time and ran each setup with 3 seeds (mean ± standard deviation).
+One component was changed at a time. Values are test accuracy as mean ± standard deviation over 3 seeds.
 
-| Variant | Test accuracy (%) |
+| Variant | Accuracy (%) |
 |---|---|
-| Baseline (bigrams, dim 10, average, 1M buckets) | 92.11 ± 0.10 |
-| No bigrams | 91.26 ± 0.05 |
+| Baseline (bigrams, size 10, average, 1M buckets) | 92.11 ± 0.10 |
+| Without bigrams | 91.26 ± 0.05 |
 | Vector size 50 | 92.21 ± 0.15 |
 | Vector size 200 | 92.19 ± 0.15 |
-| Max pooling instead of average | 85.46 ± 0.14 |
+| Max pooling | 85.46 ± 0.14 |
 | 100k buckets | 91.72 ± 0.15 |
 | 10k buckets | 90.92 ± 0.08 |
 
-What stood out to me was how little a bigger model helped. Going from 10 to 200 dimensions took training from about 14 to 133 seconds for almost no gain. Averaging mattered far more: replacing it with max pooling cost nearly 7 points. Shrinking the hash table also hurt, and with 10k buckets the bigrams did more harm than not having them at all.
+- Removing bigrams lowers accuracy by 0.85 points.
+- Larger vectors add about 0.1 points at a much higher training cost (about 14 s at size 10 and 133 s at size 200).
+- Averaging is clearly better than max pooling.
+- Fewer buckets cause more hash collisions and lower accuracy.
 
-## Effect of typos
+## Robustness to typos
 
-Real text is rarely clean, so I added artificial typos to the test set (swapped, dropped, repeated or replaced letters). The typo rate is the chance that a word of three or more letters gets one.
+Typos (swapped, dropped, repeated or replaced letters) were added to the test data. The typo rate is the probability that a word of three or more letters is altered. Shorter inputs were created by keeping only the first 5 or 10 words.
 
-At first fastText looked very sturdy: with 20% typos it only dropped from 92.11 to 90.79. My guess was that long inputs have enough undamaged words to give the topic away. So I cut each test item down to its first few words, and the picture changed.
+Two methods were evaluated, separately and together:
 
-| Words kept | No typos | 20% typos | 40% typos |
-|---|---|---|---|
-| 5 | 75.25 | 70.76 | 64.19 |
-| 10 | 83.50 | 80.12 | 75.25 |
-| All | 92.11 | 90.79 | 88.08 |
+- **Character n-grams** of 3 to 5 letters (Bojanowski et al.), using a separate set of hashed features. These models used 2M buckets in total.
+- **Noisy training**, with typos added to the training data at a rate of 20%.
 
-At 40% typos, full text lost about 4 points, while 5-word text lost about 11.
-
-## Improving robustness
-
-I tested two ideas, alone and together:
-
-- **Character n-grams** (3 to 5 letters), so that a misspelled word still shares pieces with the correct one. This idea comes from related fastText work by Bojanowski et al.
-- **Noisy training**, where the training data has typos in 20% of words.
-
-The character n-gram models used 2M hash buckets instead of 1M.
-
-| Words | Typos | Baseline | Char n-grams | Noisy training | Both |
+| Words | Typo rate | Baseline | Char n-grams | Noisy training | Both |
 |---|---|---|---|---|---|
 | 5 | 0% | 75.25 | 74.39 | **76.31** | 74.73 |
 | 5 | 20% | 70.76 | 71.85 | 72.00 | **72.41** |
@@ -68,10 +71,13 @@ The character n-gram models used 2M hash buckets instead of 1M.
 | All | 20% | 90.79 | 90.50 | **90.95** | 90.49 |
 | All | 40% | 88.08 | 89.68 | 88.64 | **90.04** |
 
-Under heavy typos, combining both worked best, lifting 5-word accuracy from 64.19 to 69.79. It isn't free, though: on clean, full-length text it lost about 1 point. Noisy training on its own was the gentler option, and it did best on short, clean text.
+## Conclusions
 
-So I wouldn't call any one method the winner. The right choice depends on how messy and how short your text is.
+- Typos affect short texts much more than long ones: at a 40% rate, the baseline loses about 11 points on 5-word inputs and 4 points on full inputs.
+- Combining both methods is most effective at a 40% typo rate, recovering 5.6 points on 5-word inputs.
+- The combined model loses about 1 point on clean, full-length text.
+- Noisy training alone performs best on clean, short inputs.
 
-## Code
+## Requirements
 
-Everything was run on a Colab GPU. The notebook uses PyTorch, Hugging Face `datasets`, NumPy and pandas.
+Python, PyTorch, Hugging Face `datasets`, NumPy and pandas. The code is provided in the accompanying notebook.
